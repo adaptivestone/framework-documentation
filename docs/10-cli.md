@@ -26,6 +26,8 @@ const result = await cli.run();
 process.exit(result ? 0 : 1);
 ```
 
+`run()` resolves `false` when the command is not found, gets invalid arguments, returns `false` or throws. Since 5.7.2 it also resolves `false` when startup fails (the config, loading the command, the models or the MongoDB connection). The CLI logs a startup failure once, so the entry above needs no `catch` and does not print it again. While `run()` is in progress, the CLI also handles SIGTERM and SIGINT (see [Stopping a command](#stopping-a-command)).
+
 You are able to create a group of commands by putting files in a directory. You can see ‘migration’ as an example of grouping commands.
 
 ```bash
@@ -46,17 +48,40 @@ commands / migration / create.ts; // migration/create command
 commands / migration / migrate.ts; // migration/migrate command
 ```
 
+### Code before the command runs
+
+To run code after the config is loaded but before the command starts, for example to add a log filter that needs setup in code, call `server.init()` yourself before `run()`. `init()` runs only once, so `run()` reuses it. The logger is created on first use, from the loaded `config/log.ts`, and command loggers are created from it later, so what you add reaches them too:
+
+```ts
+import Cli from "@adaptivestone/framework/Cli.js";
+import folderConfig from "./folderConfig.ts";
+import { addLogFilters } from "./helpers/logging.ts"; // your own code
+
+const cli = new Cli(folderConfig);
+// The options run() uses: load the config only, leave the models to the command.
+await cli.server.init({ isSkipModelInit: true, isSkipModelLoading: true });
+
+addLogFilters(cli.server.getLogger());
+
+const result = await cli.run();
+process.exit(result ? 0 : 1);
+```
+
+Pass both options as shown. Without them, `init()` loads the models and connects to MongoDB before the command runs, even for a command that does not use the database, and the connection does not get `cliOptions` (see [Models › Configuration](05-models.md#configuration)). Signal handling and the single startup-failure report start with `run()`: an error in `init()` or in your own code before `run()` reaches your entry point.
+
+A transport that needs no code goes in `config/log.ts` (see [Logging › Add Your Own Transport](07-logging.md#add-your-own-transport)).
+
 ## API
 
 You are able to run a command from any place in the framework.
 
 ```js
-this.app.runCliCommand(commandName: string, args: {}): Promise;
+this.app.runCliCommand(commandName: string): Promise<boolean | undefined>;
 ```
 
-Where:
-`commandName` - the name of the command that you want to start.
-`args` - the arguments that you want to pass to the command.
+`commandName` is the name of the command to run. There is no way to pass arguments: the command parses the process's own command line, so use this for commands without required arguments.
+
+A command run this way runs inside your server's process, so the [stop handling](#stopping-a-command) of the standalone CLI does not apply: its `this.signal` is never aborted, and SIGTERM and SIGINT follow the server's [graceful shutdown](13-deploy.md#graceful-shutdown).
 
 ## Creating Your Own Command
 
@@ -155,6 +180,56 @@ Update Argument will by true
 node src/cli.ts ourCommand --no-update
 ```
 update argumant will be false 
+
+:::
+
+### Stopping a command
+
+The standalone CLI (`node src/cli.ts {command}`) handles SIGTERM and SIGINT for its whole run, startup included. By default a signal emits `'shutdown'` and the process exits at once with 128 + the signal number: **143** for SIGTERM, **130** for SIGINT.
+
+A command that needs time to finish its current unit of work sets `static stopGracePeriodMs`. The first signal then aborts `this.signal`, an `AbortSignal` every command has. Check it between units and return at a safe point:
+
+```ts
+import AbstractCommand from "@adaptivestone/framework/modules/AbstractCommand.js";
+
+class ProcessUsers extends AbstractCommand {
+  static get description() {
+    return "Processes every user, one at a time";
+  }
+
+  /** Time to finish the current user after SIGTERM or SIGINT. */
+  static stopGracePeriodMs = 8_000;
+
+  async run() {
+    const User = this.app.getModel("User");
+    for await (const user of User.find().cursor()) {
+      if (this.signal.aborted) {
+        // A safe point: the last user is done, the next one has not started.
+        this.logger.info("Stop requested, the rest runs next time");
+        break;
+      }
+      await this.processUser(user); // your own work for one user
+    }
+    return true; // exit code 0, after a stop too
+  }
+}
+
+export default ProcessUsers;
+```
+
+- The return value sets the exit code as usual: `true` exits with 0, `false` with 1.
+- If the command is still running when the period ends, or a second signal arrives, the CLI exits with 143 or 130.
+- You can also pass `this.signal` to calls that accept one, such as `fetch(url, { signal: this.signal })`. Such a call rejects when the signal aborts; catch it if the command should still return `true`.
+- If your app or the command adds its own listener for a signal (`process.on("SIGTERM", …)`), the CLI leaves that signal to your listener. This is checked when the signal arrives, so a command can add its listener after it starts.
+- With `this.app.runCliCommand()` inside a server, `this.signal` is never aborted.
+
+In a container, keep the grace period below the stop timeout, 10 seconds by default for `docker stop` and `podman stop` (see [Deployment › CLI commands](13-deploy.md#cli-commands)).
+
+:::info Upgrading to 5.7.2
+
+- Before, the CLI had no signal handlers. A command stopped by a signal died without `'shutdown'`, and in a container where Node runs as PID 1 it ignored `docker stop` or `podman stop` until it was killed. Now it stops at once, with exit code 143 or 130. A command that must finish its work sets `stopGracePeriodMs` and returns when `this.signal` aborts. Signal listeners your app or command adds keep working: the CLI leaves the signal to them.
+- `Cli.run()` no longer rejects when startup fails (config, command loading, models, the MongoDB connection): it logs the error once and resolves `false`. An entry point that handled the rejection itself no longer receives it; with the entry shown in [Run Command](#run-command), the process still exits 1.
+- `initAllModels({ waitForConnection: true })` no longer logs a failed connection: it rejects. If you call it outside the CLI, log the rejection yourself.
 
 :::
 

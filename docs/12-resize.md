@@ -592,7 +592,7 @@ export const handler = createSqsHandler({
 });
 ```
 
-It reads no `worker.enabled`. Put `maxPoolSize=5&serverSelectionTimeoutMS=5000&maxIdleTimeMS=60000` in the `MONGO_DSN` query: the framework passes only `appName` to `mongoose.connect`, so otherwise Mongoose's default pool of 100 and 30 s server selection apply.
+It reads no `worker.enabled`. Put `maxPoolSize=5&serverSelectionTimeoutMS=5000&maxIdleTimeMS=60000` in the `MONGO_DSN` query: by default the framework passes only `appName` to `mongoose.connect` (see [Models › Configuration](05-models.md#configuration)), so otherwise Mongoose's default pool of 100 and 30 s server selection apply.
 
 Packaging: do not bundle, and ship `node_modules` whole. The module looks for its optional peers on disk beside itself, and starts SVG's child process from `svgRasterChild.js` next to its own file, so a bundler breaks it in ways that depend on the flags. Sharp's binary must match the function's architecture: for an `arm64` function, in a clean copy, run `npm install --omit=dev --os=linux --cpu=arm64 --libc=glibc`. A mismatch fails at import, before your handler runs.
 
