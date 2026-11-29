@@ -847,6 +847,25 @@ client error rather than exposing an internal lookup failure.
 
 The main configuration variable is the `MONGO_DSN` environment variable, which the model uses to connect to the database.
 
+`config/mongo.ts` reads it as `connectionString`. Since 5.7.2 the same file also takes MongoDB driver options for `mongoose.connect`:
+
+```ts title="/src/config/mongo.ts"
+export default {
+  connectionString: process.env.MONGO_DSN,
+  // Every entry point: the HTTP server and CLI commands.
+  options: { socketTimeoutMS: 30_000 },
+  // CLI commands only, merged over `options`: no socket timeout for long migrations.
+  cliOptions: { socketTimeoutMS: 0 },
+};
+```
+
+- `options` is passed to `mongoose.connect` for every entry point. When the process runs a [CLI command](10-cli.md), `cliOptions` is merged over it key by key. The merge is not deep: a nested object in `cliOptions` replaces the one in `options`.
+- Values are passed as given, `0` and `false` included. A key set to `undefined` in `cliOptions` removes that option, so the connection string decides.
+- When the connection string and the options set the same option, the MongoDB driver resolves it.
+- An `appName` in the options wins over the `MONGO_APP_NAME` environment variable, which the CLI sets for each command unless you set it yourself. Without one, `MONGO_APP_NAME` is used as before.
+
+If your app has its own `config/mongo.ts`, add the keys there: your file replaces the framework's (see [File Inheritance](03-files-inheritance.md)).
+
 ## Built-in Models
 
 The framework comes with a few built-in models.

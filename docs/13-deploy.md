@@ -169,6 +169,12 @@ const server = new Server({
 await server.startServer();
 ```
 
+### CLI commands
+
+Since 5.7.2 the standalone CLI (`node src/cli.ts {command}`) stops on SIGTERM and SIGINT too: it emits `'shutdown'` and exits with 143 or 130. Before, a command running as PID 1 in a container, for example from `CMD ["node", "src/cli.ts", "migration/migrate"]`, ignored `docker stop` and `podman stop`. The kernel ignores a signal sent to PID 1 unless the process handles it, so the command ran on until the runtime killed it.
+
+A command that should finish its current unit of work sets `stopGracePeriodMs` (see [CLI › Stopping a command](10-cli.md#stopping-a-command)). Keep it below the time the runtime waits before it kills the process: 10 seconds by default for `docker stop` and `podman stop`, and the pod's `terminationGracePeriodSeconds` (30 seconds by default) in Kubernetes.
+
 ## Health checks
 
 The framework ships two probe endpoints:
