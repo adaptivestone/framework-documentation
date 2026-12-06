@@ -47,7 +47,7 @@ Body, query and path-param shapes are produced by introspecting the **same valid
 | Validator | OpenAPI body |
 |---|---|
 | [Zod](https://zod.dev/) | full JSON Schema via native `z.toJSONSchema` — types, formats, `min`/`max`, patterns, enums, defaults |
-| [Yup](https://github.com/jquense/yup) | JSON Schema from `.describe()` — types, `required`, enums, nullable, arrays, `date` → `date-time` |
+| [Yup](https://github.com/jquense/yup) | JSON Schema from `.describe()` — types, `required`, enums, nullable, arrays, `date` → `date-time`; since 5.7.3 also `min`/`max`/`length`, `moreThan`/`lessThan`, `email`/`url`/`uuid` formats, and the first `matches()` pattern when it has no flags |
 | [ArkType](https://arktype.io/) / any schema exposing a `.toJsonSchema()` method | its native output |
 | [`defineSchema`](06-Controllers/02-routes.md#zero-dependency-schemas-defineschema) | optional explicit `jsonSchema`; otherwise a placeholder schema + a warning |
 | A hand-rolled `~standard` function | **not introspectable** unless it exposes `.toJsonSchema()` — a placeholder schema + a warning |
