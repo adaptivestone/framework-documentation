@@ -26,7 +26,7 @@ const result = await cli.run();
 process.exit(result ? 0 : 1);
 ```
 
-`run()` resolves `false` when the command is not found, gets invalid arguments, returns `false` or throws. Since 5.7.2 it also resolves `false` when startup fails (the config, loading the command, the models or the MongoDB connection). The CLI logs a startup failure once, so the entry above needs no `catch` and does not print it again. While `run()` is in progress, the CLI also handles SIGTERM and SIGINT (see [Stopping a command](#stopping-a-command)).
+`run()` resolves `false` when the command is not found, gets invalid arguments, returns `false` or throws. Since 5.7.2 it also resolves `false` when startup fails (the config, loading the command, the models or the MongoDB connection). The CLI logs a startup failure once, so the entry above needs no `catch` and does not print it again. From `new Cli(…)` until `run()` ends, the CLI also handles SIGTERM and SIGINT (see [Stopping a command](#stopping-a-command)).
 
 You are able to create a group of commands by putting files in a directory. You can see ‘migration’ as an example of grouping commands.
 
@@ -67,7 +67,7 @@ const result = await cli.run();
 process.exit(result ? 0 : 1);
 ```
 
-Pass both options as shown. Without them, `init()` loads the models and connects to MongoDB before the command runs, even for a command that does not use the database, and the connection does not get `cliOptions` (see [Models › Configuration](05-models.md#configuration)). Signal handling and the single startup-failure report start with `run()`: an error in `init()` or in your own code before `run()` reaches your entry point.
+Pass both options as shown. Without them, `init()` loads the models and connects to MongoDB before the command runs, even for a command that does not use the database, and the connection does not get `cliOptions` (see [Models › Configuration](05-models.md#configuration)). SIGTERM and SIGINT are handled from `new Cli(…)` (since 5.7.3), so a signal during this `init()` stops the process too. The single startup-failure report starts with `run()`: an error in `init()` or in your own code before `run()` reaches your entry point.
 
 A transport that needs no code goes in `config/log.ts` (see [Logging › Add Your Own Transport](07-logging.md#add-your-own-transport)).
 
@@ -185,7 +185,7 @@ update argumant will be false
 
 ### Stopping a command
 
-The standalone CLI (`node src/cli.ts {command}`) handles SIGTERM and SIGINT for its whole run, startup included. By default a signal emits `'shutdown'` and the process exits at once with 128 + the signal number: **143** for SIGTERM, **130** for SIGINT.
+The standalone CLI (`node src/cli.ts {command}`) handles SIGTERM and SIGINT from `new Cli(…)` until `run()` ends, startup included. By default a signal emits `'shutdown'` and the process exits at once with 128 + the signal number: **143** for SIGTERM, **130** for SIGINT.
 
 A command that needs time to finish its current unit of work sets `static stopGracePeriodMs`. The first signal then aborts `this.signal`, an `AbortSignal` every command has. Check it between units and return at a safe point:
 
