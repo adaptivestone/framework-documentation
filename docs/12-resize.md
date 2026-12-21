@@ -1,6 +1,6 @@
 # Image Resizing
 
-`@adaptivestone/framework-module-resize` **0.6.0** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
+`@adaptivestone/framework-module-resize` **0.6.1** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
 
 Use a `cover` profile for a card that fills its frame and an `inside` profile for a gallery that shows the whole photo. Reading URLs and producing files are separate operations:
 
@@ -15,7 +15,7 @@ flowchart LR
   Read --> DTO[URLs + actual dimensions]
 ```
 
-This page targets 0.6.0. Upgrading an existing integration requires the [migration steps](#migration-from-05). The package [README](https://github.com/adaptivestone/framework-module-resizer#readme), [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and installed `dist/index.d.ts` contain the complete reference.
+From 0.5, follow the [migration steps](#migration-from-05). From 0.6.0, keep the same indexes and profiles. Deploy the API and workers together. A worker now retries missing variants after a partial write conflict. A failed delivery that leaves new Mongo work pending emits `onTaskFailed`. Reserve `onTaskDeadLettered` for final failures. The package [README](https://github.com/adaptivestone/framework-module-resizer#readme), [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and installed `dist/index.d.ts` contain the complete reference.
 
 ## Choose a workflow
 
@@ -404,7 +404,7 @@ On SIGTERM/SIGINT, the worker normally waits for its current task. `worker.stopG
 
 ### Push delivery (preview) {/* #push-delivery */}
 
-The package's 0.6.0 release is stable; the optional SQS-triggered Lambda adapter remains a **preview that has not run on real AWS**. Use a long-lived worker when you already operate worker processes. Standard queues are supported; FIFO queues are not.
+The package's 0.6.1 release is stable; the optional SQS-triggered Lambda adapter remains a **preview that has not run on real AWS**. Use a long-lived worker when you already operate worker processes. Standard queues are supported; FIFO queues are not.
 
 Import the common Resizer construction site, then export the handler:
 
