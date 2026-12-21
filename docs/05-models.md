@@ -866,6 +866,10 @@ export default {
 
 If your app has its own `config/mongo.ts`, add the keys there: your file replaces the framework's (see [File Inheritance](03-files-inheritance.md)).
 
+With **5.7.6 or later**, a failed automatic index build logs the model name and
+the database error. Startup continues while indexes build. If you disable
+`autoIndex`, arrange for your deployment to build the indexes it needs.
+
 ## Built-in Models
 
 The framework comes with a few built-in models.
@@ -989,11 +993,9 @@ override it if your model reshapes the fields it reads (such as `name`).
 
 ### Migration
 
-The migration model is a helper for the migration subsystem. It stores the names of migrated files to ensure that each migration is only executed once.
-
-Please refer to the `CLI/migrations` section for more details.
-
-You should probably not use this model directly.
+The [migration command](10-cli.md#migration) records each file after its
+`up()` method succeeds. It skips recorded files on later runs. A migration's
+writes and its journal entry are separate, so an interrupted file can run again.
 
 ### Sequence
 
@@ -1013,97 +1015,42 @@ const someAnotherTypeSequence = await SequenceModel.getSequence(
 
 ### Lock
 
-The Lock model provides the ability to lock resources in a distributed environment.
+Use a named lock to coordinate work across processes. For example, two workers
+might try to refresh the same cached report. Use a separate name for each report.
 
-This can be used for external requests, system actions, etc.
+**Renewable leases (5.7.6 and later)** give each acquisition its own handle.
+`acquireLease(name, ttlSeconds)` returns `false` if the name is busy. The default
+lifetime is 30 seconds. Only the current owner can renew or release a live lease.
 
-Imagine you have a high volume of traffic requesting data from an external system. You also have a cache for this data, but you must initially query the internal API to retrieve it. To prevent overwhelming the API, you want to ensure that you only request the data once and that other simultaneous requests wait for the result instead of making redundant calls. This is where the Lock model can help.
+```ts
+const Lock = this.app.getModel("Lock");
+const lease = await Lock.acquireLease(`report-${reportId}`, 60);
+if (!lease) return;
 
-```javascript
-
-const LockModel = this.app.getModel("Lock");
-
-  /**
-   * Acquires a lock based on the lock name.
-   * @param {string} name
-   * @param {number} [ttlSeconds=30]
-   * @returns {Promise<boolean>}
-   */
-  async acquireLock(name, ttlSeconds = 30)
-
-  /**
-   * Releases a lock based on the lock name.
-   * @param {string} name
-   * @returns {Promise<boolean>}
-   */
-  async releaseLock(name)
-
-  /**
-   * Waits for a lock based on the lock name.
-   * @param {string} name
-   * @returns {Promise}
-   */
-  async waitForUnlock(name)
-
-  /**
-   * Gets the lock's remaining time based on the lock name.
-   * @param {string} name
-   * @returns {Promise<{ttl: number}>}
-   */
-  async getLockData(name)
-
-
-  /**
-   * Gets the locks' remaining time based on the lock names.
-   * @param {string[]} names
-   * @returns {Promise<{name: string, ttl: number}[]>}
-   */
-  static async getLocksData(names)
-
-```
-
-Example of usage:
-
-```javascript
-
-async someHTTPRequestWithExpensiveExternalAPI(req, res) {
-  // We have some external requests, which can be simultaneous requests from different users.
-  const LockModel = this.app.getModel("Lock");
-  // Let's say it's AI processing of a video, for example.
-  const { videoId } = req.appInfo.request;
-
-  // Check if we already have it.
-  const VideoAIModel = this.app.getModel("VideoAIModel");
-  const videoAI = await VideoAIModel.findOne({ videoId });
-  if (videoAI) {
-    return res.json(videoAI.getPublic());
+try {
+  for (const batch of batches) {
+    if (!(await lease.renew())) throw new Error("Report lease lost");
+    await refreshBatch(batch);
   }
-
-  const lockName = `video-ai-processing-${videoId}`;
-
-  // We don't have that video, so let's send it for processing using a lock.
-  const isLockAcquired = await LockModel.acquireLock(lockName);
-  if (isLockAcquired) {
-    const result = await videoAIService.processVideo(videoId);
-    const videoModel = await VideoAIModel.create({ videoId, result });
-    // Release the lock.
-    await LockModel.releaseLock(lockName);
-    // Return the result.
-    return res.json(videoModel.getPublic());
-  }
-
-  // We don't have a lock, so let's wait for one.
-  await LockModel.waitForUnlock(lockName);
-  // It looks like the external process is finished, so let's check for the result.
-  const videoAI2 = await VideoAIModel.findOne({ videoId });
-  if (videoAI2) {
-    return res.json(videoAI.getPublic());
-  }
-
-  // If there's no result, we'll return an error.
-  return res.status(500).json({ error: "Something went wrong" });
+} finally {
+  await lease.release();
 }
 ```
+
+Choose a lifetime longer than a single batch. Each successful `renew()` restarts
+that lifetime. A handle does not renew itself. Both `renew()` and `release()`
+return `false` if the lease expired or changed hands. A late release leaves the
+new owner's lock in place. Make each batch safe to retry if work outlives the lease.
+
+The following methods are also available on `Lock`.
+
+| Method | Behavior |
+| --- | --- |
+| `acquireLock(name, ttlSeconds = 30)` | Returns `true` for an acquired anonymous lock and `false` when busy. |
+| `releaseLock(name)` | Deletes an anonymous lock by name and returns whether it was removed. Use the lease handle when ownership matters. |
+| `waitForUnlock(name, timeoutMs?)` | Waits for deletion or expiry. Requires MongoDB change streams. An optional timeout rejects the wait. Check the result of the work again after waking. |
+| `getLockData(name)` | Returns `{ ttl }` in milliseconds. A missing lock has a TTL of zero. |
+| `getLocksData(names)` | Returns `{ name, ttl }` entries in the requested order. |
 
 ### KeyValue
 

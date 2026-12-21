@@ -239,33 +239,45 @@ The framework comes with a few built-in commands.
 
 ### Migration
 
-Migration commands allow you to migrate some data to another, or fill the database with some data.
-
-The key point here is that a migration is executed only once per file.
-
-:::tip
-
-You can use migrations for different cases, not only to modify data in the database.
-
-:::
+Each migration is a file with an `up()` method. The [migration journal](05-models.md#migration)
+records the files that finished successfully.
 
 #### Creating a Migration
 
-The migration command comes with a template to generate a migration.
-
-```js
-node src/cli.ts migration/create --name={someName}
+```sh
+node src/cli.ts migration/create --name=backfillRegion
 ```
 
-After creating the migration, please edit it and implement any logic that you want here.
+Implement `up()` in the generated file. Keep the numeric timestamp and underscore
+at the start of its name. The runner orders pending files by that timestamp,
+including files added later from another branch.
 
 #### Applying a Migration
 
-```js
+```sh
 node src/cli.ts migration/migrate
 ```
 
-A migration is executed in the order it was created. It is executed only once per life.
+By default a second replica skips the run if another process holds the lock.
+For a [deployment job](13-deploy.md#run-migrations-before-rollout), use
+`migration/migrate --fail-on-lock` with **5.7.6 or later**.
+
+| Result | Default exit code | With `--fail-on-lock` |
+| --- | --- | --- |
+| All pending files applied or nothing pending | 0 | 0 |
+| Another runner holds the lock | 0 | 1 |
+| Migration failed or the runner detected a lost lock | 1 | 1 |
+
+These codes assume the [CLI entry point](#run-command) forwards the command result.
+The flag returns immediately on contention. It does not wait for the other runner.
+
+In 5.7.6 and later the runner renews its ten-minute [lease](05-models.md#lock)
+every 200 seconds and checks ownership before and after each `up()`. If a renewal
+fails, the run fails and no further migrations start.
+
+**Make `up()` safe to retry.** A running call can still write data after the lock
+expires. A crash can also occur between a database change and its journal entry.
+For example, a backfill can update only documents where the target field is missing.
 
 ### DropIndex
 
