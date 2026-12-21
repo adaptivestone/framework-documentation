@@ -15,6 +15,24 @@ That is the normal shape for a Node service: your load balancer, ingress, or CDN
 HTTP/2 to clients and forwards HTTP/1.1 to the app. Configure certificates there, not here.
 :::
 
+## Run migrations before rollout
+
+With **5.7.6 or later**, run migrations once in the deployment job before starting
+the new replicas. During the upgrade, let any older migration processes finish first.
+
+```sh
+node src/cli.ts migration/migrate --fail-on-lock
+```
+
+Continue only on exit code `0`. A busy lock and a failed migration both return
+`1`, even with warnings muted. Check the job logs before retrying. If another
+job is running migrations, wait for it to finish and rerun the command to pick
+up any files unique to this release.
+
+Without the flag, replicas can skip a busy lock and still exit successfully.
+See [Applying a Migration](10-cli.md#applying-a-migration) for the exit codes
+and how to make interrupted migrations safe to retry.
+
 ## Single process under an external supervisor (recommended)
 
 Keep server construction in a dedicated module:
