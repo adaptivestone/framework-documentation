@@ -334,7 +334,7 @@ worker: { enabled: true },
 
 These are properties of the exported config object. `worker.enabled` permits the command to run; it does not launch a worker in the API process.
 
-Create queue indexes **in a migration before starting 0.6 producers or workers**. The module verifies indexes and does not create, synchronize or repair them at runtime. In a framework migration, obtain `ResizeTask` from the app and call `await ResizeTask.createIndexes()`. The gate index is unique on `{ resizer: 1, fileId: 1, pipeline: 1, queue: 1 }` with `partialFilterExpression: { active: true }`. An ejected model must use the current schema, including `demandVersion` and complete profile task payloads.
+Create queue indexes **in a migration before starting producers or workers**. The module verifies indexes and does not create, synchronize or repair them at runtime. In a framework migration, obtain `ResizeTask` from the app and call `await ResizeTask.createIndexes()`. The gate index is unique on `{ resizer: 1, fileId: 1, pipeline: 1, queue: 1 }` with `partialFilterExpression: { active: true }`. An ejected model must use the current schema, including `demandVersion` and complete profile task payloads.
 
 Start a separate process:
 
@@ -780,10 +780,10 @@ If the deletion happens in a transaction, wait for commit before deleting files.
 Version 0.7 simplifies profile geometry, factory options and callback metadata. Plan the rollout in this order.
 
 1. Stop producers that request width-only or height-only profiles and drain the affected work with the 0.6 workers. Keep old workers running until that work has drained. Queues and two-sided preview recipes are preserved when their settings stay the same.
-2. Change `mode: 'width'` to `mode: 'inside'` with `width`, and `mode: 'height'` to `mode: 'inside'` with `height`. Keep both bounds for existing `inside` and `cover` profiles. The default `encode.sharpen.inside` is `false`. Set it to `true` if you need the previous one-sided sharpening behavior. This also changes the output of other inside profiles.
+2. Change `mode: 'width'` to `mode: 'inside'` with `width`, and `mode: 'height'` to `mode: 'inside'` with `height`. Keep both bounds for existing `inside` and `cover` profiles. Rename `encode.sharpen.fit` to `encode.sharpen.inside`. It defaults to `false`. Set it to `true` if you need the previous one-sided sharpening behavior. This also changes the output of other inside profiles.
 3. Keep output `formats` on each profile. Remove the top-level `formats` setting and retain `upload.formats` and `encode.formats` as needed. Verification checks encoders selected by profiles.
 4. Use `createResizer(config, { profiles, storage, media, tasks })` for the direct factory. The driver options are optional. Put the selected queue name or `false` in the config’s `queue` field. `new Resizer` and `new FrameworkResizer` remain available.
-5. Remove the empty `ctx` argument from pipeline steps and observers. Step metadata includes `media`, `source` and `signal`, with `scale` for `beforeSteps` or `variant` for `steps`. `variant` exposes `profile`, `format` and `geometry`.
+5. Remove `meta.ctx` from pipeline steps and the empty final `ctx` argument from observers. Step metadata includes `media`, `source` and `signal`, with `scale` for `beforeSteps` or `variant` for `steps`. `variant` exposes `profile`, `format` and `geometry`.
 6. Replace `--eager` with `--inline` in scaffold commands and CI checks. Deploy workers with the matching catalog and versions before restarting producers.
 
 The 0.6.1 release retries missing variants after a partial write conflict. A failed delivery that leaves new Mongo work pending emits `onTaskFailed`. Reserve `onTaskDeadLettered` for final failures. Keep API and worker versions aligned.
