@@ -1,6 +1,6 @@
 # Image Resizing
 
-`@adaptivestone/framework-module-resize` **0.8.0** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
+`@adaptivestone/framework-module-resize` **0.8.1** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
 
 Use a `cover` profile for a card that fills its frame and an `inside` profile for a gallery that shows the whole photo. Reading URLs and producing files are separate operations:
 
@@ -476,6 +476,8 @@ Supply it as `pipelines: { default: { version: '2', steps: [watermark(logo)] } }
 
 Pipeline metadata contains a read-only media snapshot and source info. There is no request context argument. Read persisted media fields for metadata-dependent transforms. `beforeSteps` also receive `scale` for converting coordinates from source units, which matters when an SVG raster is larger than its measured source size.
 
+With SVG `beforeSteps`, the decoder picks a stable scale from all profiles on the pipeline, subject to renderer limits. The same preview gets the same input whether requested alone or in a batch. A large upscaled profile can increase the cost of smaller requests. Put it on a separate pipeline if needed.
+
 `rasterToSharp` applies the operation timeout to the supplied raster's chain. Arbitrary host code or a separate Sharp operation is not bounded by that helper. Keep steps short and honor `meta.signal` where useful. A step gets its own output raster; avoid mutating metadata or saving the media document from it.
 
 Register observers through `hooks` at construction or `resizer.hook(name, fn)`. Import `HookSignatures` and `HookTaps` from `…/pipeline.js` for typed handlers. `onPreviewGenerated` and `onPreviewReplaced` receive a preview. `afterTaskComplete` receives a task. `onTaskFailed` and `onTaskDeadLettered` receive a task and an error. Observers have no empty context argument. Failures are isolated and logged; listeners are awaited, so slow listeners delay work. `onPreviewReplaced` reports replacement and cleanup scheduling, not immediate file removal. Do not delete the removed file there when the module owns cleanup.
@@ -773,6 +775,15 @@ If the deletion happens in a transaction, wait for commit before deleting files.
 | Storage keeps retired files | Schedule drains, check due dates, cleanup setting, delete support and permissions |
 | URLs contain localhost | Set the public base URL in that environment |
 | `RESIZE_NO_RESIZER` at worker startup | Import the common construction site, or pass direct instances explicitly |
+
+### Updating from 0.8.0
+
+Keep your profiles, queues and indexes. The built-in models require no data migration. Update the API and workers together and run `verify()` at startup.
+
+- Custom MongoDB schemas must preserve `original.storageRef`, preview rows and cleanup records. Use `resizeMediaSchemaFragment` or verify a save and reload with your own storage references.
+- Sharp rejects `force: false` and non-image outputs (`raw`, `dz` and `tile`). Fix the encoder settings and invalidate any affected previews that would otherwise remain cached.
+- Existing SVG previews stay cached. To regenerate them at the new `beforeSteps` scale, invalidate the affected previews or bump the pipeline version.
+- S3 bucket URLs use the configured `region`, then `AWS_REGION` at construction, then `us-east-1`. Set `region` or `publicBaseUrl` explicitly when only your SDK profile or injected client knows the region.
 
 ### Migration from 0.7 {/* #migration-from-07 */}
 
