@@ -1,6 +1,6 @@
 # Image Resizing
 
-`@adaptivestone/framework-module-resize` **0.7.0** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
+`@adaptivestone/framework-module-resize` **0.8.0** stores originals privately and creates public previews from named profiles. A profile fixes the output geometry, formats and pipeline in application code. Controllers request names such as `card` and `gallery`; they never pass client-supplied dimensions to the renderer.
 
 Use a `cover` profile for a card that fills its frame and an `inside` profile for a gallery that shows the whole photo. Reading URLs and producing files are separate operations:
 
@@ -15,16 +15,17 @@ flowchart LR
   Read --> DTO[URLs + actual dimensions]
 ```
 
-For an upgrade, follow the [0.6 migration steps](#migration-from-06) or the [0.5 migration steps](#migration-from-05). The package [README](https://github.com/adaptivestone/framework-module-resizer#readme), [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and installed `dist/index.d.ts` contain the complete reference.
+For an upgrade, start with the [0.7 migration steps](#migration-from-07), then read the earlier sections if needed. The package [README](https://github.com/adaptivestone/framework-module-resizer#readme), [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and installed `dist/index.d.ts` contain the complete reference.
 
 ## Choose a workflow
 
 | Need | Call | Performs image work? |
 |---|---|---|
+| Read one stored URL | `resizer.url(file, 'card')` | Never; returns a URL or `undefined` |
 | Read already stored URLs in a DTO or list | `resizer.read(file, ['card'])` | Never; synchronous and no database or queue I/O |
 | Produce previews before returning from an upload handler | `await resizer.ensure(mediaId, ['card'], { mode: 'inline' })` | Yes; loads current media, renders and commits |
 | Request background generation after upload | `await resizer.ensure(mediaId, ['card'], { mode: 'queue' })` | Enqueues; a worker renders |
-| Read now and request missing previews lazily | `await resizer.readAndQueue(file, ['card'])` | Returns the snapshot's view and bounded enqueue results |
+| Read now and request missing previews lazily | `await resizer.readAndQueue(file, ['card'])` | Returns the snapshot's view and a bounded preview report |
 
 Start with inline generation if there is no worker infrastructure. Add a queue when upload latency or render volume calls for it. All modes use the same profiles and stored rows. Persist the original before calling `ensure`.
 
@@ -41,7 +42,7 @@ npx --no -- resize-scaffold --inline
 
 `--inline` emits `src/resizer.ts` and `src/config/resize.ts` with local storage and `queue: false`. Without it, the scaffold also emits a `ResizeTask` model and `ResizeWorker` command. `--no` prevents npm from fetching a different command package, and `--` passes options to the installed command.
 
-The scaffold preserves existing files. Review changes before using `--force`. `--eject` creates an editable task model instead of the normal package shim and cannot be combined with `--inline`. Use `npx --no -- resize-scaffold --check --inline` in CI for an inline-only scaffold. Omit `--inline` for a worker setup.
+The scaffold preserves existing files. Review changes before using `--force`. The task model extends the package model. Use `npx --no -- resize-scaffold --check --inline` in CI for an inline-only scaffold. Omit `--inline` for a worker setup.
 
 The AWS SDKs are optional. Install `@aws-sdk/client-s3` for S3 storage, `@aws-sdk/client-sqs` for SQS, and `@aws-sdk/s3-request-presigner` only if your app calls S3 `signedUrl`. The package's peer ranges specify supported versions. Credentials come from the AWS credential provider chain.
 
@@ -68,7 +69,7 @@ The current fragment persists four parts of the document:
 | `resizeGenerations` | Invalidation counters that fence work already in flight |
 | `resizeCleanup[]` | Persistent delayed file-deletion requests |
 
-Keep `minimize: false`, already the framework `BaseModel` default, so empty objects inside storage locators survive saves. A new media has `previews: []`. Normalize missing or null preview arrays when migrating existing media. A projection must include the module's fields, as shown under [Read URLs](#read-urls).
+Keep `minimize: false`, already the framework `BaseModel` default, so empty objects inside storage locators survive saves. A new media has `previews: []`. Custom `MediaStore.loadMedia` implementations must also return an array for an empty cache. Normalize missing or null preview arrays when migrating existing media. A projection must include the module's fields, as shown under [Read URLs](#read-urls).
 
 Use the shipped fragment rather than copying its old fields. `verify()` rejects strict schemas that would discard revision, identity, profile or cleanup fields. The module never creates the host's media document.
 
@@ -76,13 +77,9 @@ Use the shipped fragment rather than copying its old fields. `verify()` rejects 
 
 ```ts
 // src/config/resize.ts
-import {
-  defaultFrameworkResizeConfig,
-  type FrameworkResizeConfig,
-} from '@adaptivestone/framework-module-resize/framework.js';
+import type { FrameworkResizeConfig } from '@adaptivestone/framework-module-resize/framework.js';
 
 export default {
-  ...defaultFrameworkResizeConfig,
   mediaModelName: 'File',
   storage: {
     driver: 'local',
@@ -99,25 +96,20 @@ The framework serves no static files. [Serve local files](#serve-local-files) se
 
 Environment-specific overrides go in `resize.<NODE_ENV>.ts`, with `satisfies PartialFrameworkResizeConfig` or an appropriate partial type from the framework entry. The framework merges objects field by field. The module fills missing image settings from its defaults; arrays and `encode.formats` replace as a whole. An override of `encode.formats` must therefore include every format used by your profiles.
 
-Profiles, pipeline steps, custom decoders and engines belong in code, shared by producers and workers.
+Profiles, pipeline steps, custom decoders and engines belong in code, shared by producers and workers. Pass custom driver registrations in the constructor’s `drivers` option.
 
 ### 4. Create the Resizer
 
-Declare the catalog once. These two profiles cover distinct uses of the same uploaded photo:
+Declare the catalog once. These profiles cover distinct uses of the same uploaded photo:
 
 ```ts
 // src/resize-profiles.ts
 import type { ProfileCatalog } from '@adaptivestone/framework-module-resize';
 
 export const profiles = {
-  card: {
-    geometry: { mode: 'cover', width: 360, height: 270, upscale: false },
-    formats: ['webp', 'jpeg'],
-  },
-  gallery: {
-    geometry: { mode: 'inside', width: 1600, height: 1200, upscale: false },
-    formats: ['webp', 'jpeg'],
-  },
+  card: { mode: 'cover', width: 360, height: 270, formats: ['webp', 'jpeg'] },
+  gallery: { mode: 'inside', width: 1600, height: 1200, formats: ['webp', 'jpeg'] },
+  avatar: { mode: 'cover', width: 160, height: 160 },
 } as const satisfies ProfileCatalog;
 ```
 
@@ -143,7 +135,7 @@ await resizer.verify();
 
 Verification checks profiles, configuration, media schema, selected codecs, drivers and queue indexes. It makes no storage request and runs no pipeline steps. Invalid encoder options fail at startup. A synchronous `read` requires an initialized Resizer; `ensure` and `readAndQueue` initialize the adapter themselves, but boot verification exposes setup failures before traffic arrives.
 
-The imported `resizer` retains the catalog's name types, so an unknown literal profile name is a TypeScript error. `getResizer()` from the main entry also finds registered framework adapters, with runtime name validation.
+Profiles use flat settings. A single WebP output is the default, as in `avatar`. Unknown profile keys are rejected during verification or first use. The imported `resizer` retains the catalog's name types, so an unknown literal profile name is a TypeScript error. `getResizer()` from the main entry also finds registered framework adapters, with runtime name validation.
 
 ### 5. Store the original at upload
 
@@ -162,9 +154,10 @@ const original = await resizer.uploadOriginal({
 });
 const file = await File.create({ original, previews: [] });
 
-const results = await resizer.ensure(String(file._id), ['card', 'gallery'], {
+const report = await resizer.ensure(String(file._id), ['card', 'gallery'], {
   mode: 'inline',
 });
+if (!report.ok) console.warn('Preview issues', report.issues);
 ```
 
 Store the returned original **in full**, including `sourceRevision` and `storageRef`. Each upload or adoption returns a new revision. Input bytes are stored unchanged. The module does not save `File`, undo the host's transaction, or remove an original if the host fails to save it; the host owns that failure path.
@@ -172,6 +165,35 @@ Store the returned original **in full**, including `sourceRevision` and `storage
 `upload.maxBytes` defaults to 25 MiB. `accept` can narrow accepted formats, bytes and minimum upright dimensions for this call; it cannot widen the configured policy. `upload.verify: 'decode'` additionally decodes raster input before storage to catch damage early. Rendering can still fail later, so inspect the per-variant results.
 
 A namespace is inherited by previews and appears in public URLs. Use a non-sensitive application namespace, not a private user identifier. SVG originals must remain private; [SVG handling](#originals-svg-and-private-access) uses the same profile commands.
+
+### Publish an avatar
+
+Keep the current avatar visible while a replacement is being prepared. This example uses host-owned `User` fields `avatarCandidateId` and `avatarFileId`. The candidate is a new, immutable media document for an authorized user.
+
+```ts
+import { resizeMediaPaths } from '@adaptivestone/framework-module-resize/framework.js';
+import { resizer } from './resizer.ts';
+
+// File and User are the host's models. userId has already been authorized.
+const original = await resizer.uploadOriginal({ body: buffer });
+const candidate = await File.create({ original, previews: [] });
+await User.updateOne({ _id: userId }, { $set: { avatarCandidateId: candidate._id } });
+
+const report = await resizer.ensure(String(candidate._id), 'avatar', { mode: 'inline' });
+if (report.ready) {
+  const fresh = await File.findById(candidate._id).select([...resizeMediaPaths]);
+  const avatar = fresh && resizer.read(fresh, 'avatar').find((entry) => entry.status === 'ready');
+  if (avatar) {
+    // Only the latest candidate may replace the currently published avatar.
+    await User.updateOne(
+      { _id: userId, avatarCandidateId: candidate._id },
+      { $set: { avatarFileId: candidate._id }, $unset: { avatarCandidateId: 1 } },
+    );
+  }
+}
+```
+
+Inspect `report.issues` when generation fails and keep the previous avatar until a fresh read is ready. With a queue, request generation first and run the same conditional publication after the worker has stored the preview. An accepted task alone does not publish the candidate. Handle abandoned candidate files through the host’s cleanup process.
 
 ### Serve local files {/* #serve-local-files */}
 
@@ -220,7 +242,7 @@ Every preview upload gets a new object name. Changing `publicBaseUrl` changes UR
 
 ## Profiles, geometry and formats {/* #sizes-and-formats */}
 
-`ProfileCatalog` maps application names to `ResizeProfile` definitions. Names contain letters, digits, `_` or `-`. A `ResizeProfile` has `geometry`, a non-empty `formats` list, an optional `pipeline` (default `default`) and an optional stale policy.
+`ProfileCatalog` maps application names to `ResizeProfile` definitions. Names contain letters, digits, `_` or `-`. A `ResizeProfile` has `mode`, `width`, `height` and optional `upscale` directly on the profile, with an optional non-empty `formats` list, `pipeline` (default `default`) and stale policy. Formats default to `['webp']`. Keep `geometry` for the variant metadata passed to steps. Unknown keys are rejected.
 
 | `ProfileGeometry` | Result |
 |---|---|
@@ -233,7 +255,7 @@ Always use returned `width` and `height` as the image's actual dimensions. Profi
 
 Profile `formats` select output codecs. Each needs a matching `encode.formats` entry. The defaults provide JPEG, WebP and AVIF. Verification checks the encoders selected by profiles. `upload.formats` controls accepted originals. Use decoder format IDs such as `jpeg`, not `jpg` or MIME types. Extra codecs can be supplied through custom engines and decoders.
 
-With `animated: true`, supported GIF/WebP animations retain frames within `limits.animationFrames` and the raw pixel budget. Each output has an independent frame limit, so requesting a larger profile cannot shorten the smaller output. A pipeline with steps operates on one frame; a multi-page TIFF renders its first page. See the [rendering reference](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/0.6-render.md).
+With `animated: true`, supported GIF/WebP animations retain frames within `limits.animationFrames` and the raw pixel budget. Each output has an independent frame limit, so requesting a larger profile cannot shorten the smaller output. A pipeline with steps operates on one frame; a multi-page TIFF renders its first page. See the [rendering reference](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/render.md).
 
 Select names from the catalog in host code. If clients choose a preset, validate it against an application allowlist; never construct a new profile from request dimensions. See the [profile reference](https://github.com/adaptivestone/framework-module-resizer#profiles) for the full contract.
 
@@ -242,10 +264,10 @@ Select names from the catalog in host code. If clients choose a preset, validate
 After saving the original:
 
 ```ts
-const results = await resizer.ensure(String(file._id), ['card', 'gallery'], {
+const report = await resizer.ensure(String(file._id), ['card', 'gallery'], {
   mode: 'inline',
 });
-for (const result of results) {
+for (const result of report.results) {
   if (result.status === 'failed' || result.status === 'superseded') {
     console.warn(result.profile, result.format, result.reason, result.retryable);
   }
@@ -269,11 +291,11 @@ if (refreshed) {
 | `superseded` | Source, generation or recipe changed, or the media was deleted; includes `reason` and `retryable` |
 | `failed` | This variant could not be produced; includes `reason` and `retryable` |
 
-A fulfilled promise is not a batch success verdict. Handle partial results and distinguish retryable infrastructure problems from a final input refusal. Setup mistakes can still throw; [Errors](#errors) explains both paths.
+The report has `ok`, `ready`, `issues` and `results`. `ok` means every requested variant was stored or accepted for processing. `ready` means the nonempty request is fully stored. A fulfilled promise is not a batch success verdict. Handle partial results and distinguish retryable infrastructure problems from a final input refusal. Setup mistakes can still throw; [Errors](#errors) explains both paths.
 
 ## Read URLs
 
-Once the Resizer is ready, reading is synchronous:
+Once the Resizer is ready, reading is synchronous. For one URL, `resizer.url(file, 'card')` returns the first ready format in profile order, then a permitted stale URL, or `undefined`. It never returns the original or queues work. For multiple entries, use `read`:
 
 ```ts
 import { formatPictureUrls } from '@adaptivestone/framework-module-resize';
@@ -281,8 +303,8 @@ import { resizer } from './resizer.ts';
 
 const view = resizer.read(file, ['card', 'gallery']);
 const picture = formatPictureUrls(view, { id: String(file._id) });
-// picture.sizes.card.webp: { url, contentType, width?, height? }
-// picture.sizes.gallery.jpeg: the whole-photo preview
+const cardUrl = picture.sizes['card']?.['webp']?.url;
+const galleryJpeg = picture.sizes['gallery']?.['jpeg'];
 ```
 
 `read` only inspects the supplied snapshot and calls the storage driver's pure, synchronous `publicUrl`. It neither loads media nor queues nor decodes. To see worker writes, load a fresh snapshot.
@@ -296,7 +318,7 @@ const picture = formatPictureUrls(view, { id: String(file._id) });
 | `missing` | No permitted stored preview for this variant |
 | `unavailable` | `reason: 'no-original'`, `'projection'` or `'url'`; the snapshot or URL cannot be used |
 
-`formatPictureUrls` groups ready and stale entries by **profile name**, then format; its `sizes` property is the DTO's historical field name. It excludes missing and unavailable entries. Map the view yourself to retain status or reason in a custom DTO.
+`formatPictureUrls` groups ready and stale entries by **profile name**, then format. Its `sizes` property is the DTO's historical field name. A profile or format may be absent, so use optional access when looking up a URL. The function excludes missing and unavailable entries. Map the view yourself to retain status or reason in a custom DTO. Optional `id` and `mediaType` values are copied into the DTO when supplied.
 
 Include the module projection paths in list queries:
 
@@ -334,7 +356,7 @@ worker: { enabled: true },
 
 These are properties of the exported config object. `worker.enabled` permits the command to run; it does not launch a worker in the API process.
 
-Create queue indexes **in a migration before starting producers or workers**. The module verifies indexes and does not create, synchronize or repair them at runtime. In a framework migration, obtain `ResizeTask` from the app and call `await ResizeTask.createIndexes()`. The gate index is unique on `{ resizer: 1, fileId: 1, pipeline: 1, queue: 1 }` with `partialFilterExpression: { active: true }`. An ejected model must use the current schema, including `demandVersion` and complete profile task payloads.
+Create queue indexes **in a migration before starting producers or workers**. The module verifies indexes and does not create, synchronize or repair them at runtime. In a framework migration, obtain `ResizeTask` from the app and call `await ResizeTask.createIndexes()`. The gate index is unique on `{ resizer: 1, fileId: 1, pipeline: 1, queue: 1 }` with `partialFilterExpression: { active: true }`. The scaffolded model extends the package model. For a custom field or index, subclass it and keep the direct import for code generation.
 
 Start a separate process:
 
@@ -349,7 +371,7 @@ The generated command imports `src/resizer.ts`, so its profiles, decoders and pi
 After an upload, explicitly request background work by ID:
 
 ```ts
-const demand = await resizer.ensure(String(file._id), ['card', 'gallery'], {
+const report = await resizer.ensure(String(file._id), ['card', 'gallery'], {
   mode: 'queue',
 });
 ```
@@ -357,11 +379,11 @@ const demand = await resizer.ensure(String(file._id), ['card', 'gallery'], {
 For lazy generation in a DTO builder:
 
 ```ts
-const { view, demand } = await resizer.readAndQueue(file, ['card']);
+const { view, results, issues } = await resizer.readAndQueue(file, 'card');
 const picture = formatPictureUrls(view, { id: String(file._id) });
 ```
 
-The view describes the snapshot passed to the call, even if the worker finishes meanwhile. Inspect `demand` when confirmation matters. `accepted` means confirmed queue demand; it does not guarantee rendering success. `unconfirmed` may need retry, depending on `retryable`, and a timeout can have an unknown remote outcome.
+The view describes the snapshot passed to the call, even if the worker finishes meanwhile. Inspect `issues` and `results` when confirmation matters. `accepted` means confirmed queue demand and does not guarantee rendering success. `unconfirmed` may need retry, depending on `retryable`, and a timeout can have an unknown remote outcome. Load the complete projection, including `resizeGenerations`, to preserve invalidation fencing. When a configured queue has pending work and the snapshot lacks those counters, `readAndQueue` reloads the media before dispatch and checks that the source revision still matches. A changed source is reported as superseded. The returned view still describes the caller’s snapshot.
 
 #### Before the worker has run
 
@@ -398,36 +420,11 @@ Mongo has one active task per Resizer, media, pipeline and queue. Separate queue
 
 Heartbeats are serialized. Once a confirmed lease has expired, the worker stops finalizing that delivery. `taskTimeoutMs` defaults to 10 minutes and is a task deadline, distinct from the per-image-operation `limits.processingTimeoutSeconds`.
 
-On SIGTERM/SIGINT, the worker normally waits for its current task. `worker.stopGraceMs` optionally bounds that wait; `0` detaches immediately. A detached task can finish application code already running, so versioned media writes and a storage sweep remain necessary. Pipeline `meta.signal` aborts on worker stop, not on a task timeout or lease loss. See [queue semantics](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/0.6-queue.md) and [stopping a worker](https://github.com/adaptivestone/framework-module-resizer#stopping-a-worker).
+On SIGTERM/SIGINT, the worker normally waits for its current task. `worker.stopGraceMs` optionally bounds that wait; `0` detaches immediately. A detached task can finish application code already running, so versioned media writes and a storage sweep remain necessary. Pipeline `meta.signal` aborts on worker stop, not on a task timeout or lease loss. See [queue semantics](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/queue.md) and [stopping a worker](https://github.com/adaptivestone/framework-module-resizer#stopping-a-worker).
 
-### Push delivery (preview) {/* #push-delivery */}
+### SQS push delivery {/* #push-delivery */}
 
-The optional SQS-triggered Lambda adapter remains a **preview that has not run on real AWS**. Use a long-lived worker when you already operate worker processes. Standard queues are supported; FIFO queues are not.
-
-Import the common Resizer construction site, then export the handler:
-
-```ts
-// Compiled Lambda entry
-import './resizer.js';
-import { createSqsHandler } from '@adaptivestone/framework-module-resize/lambda.js';
-
-export const handler = createSqsHandler({
-  sharp: { concurrency: 1, cache: false },
-});
-```
-
-The handler discovers registered framework adapters. For direct factory instances, pass `resizers: [images]` explicitly. It ignores the framework CLI's `worker.enabled` switch. First-invocation verification still requires database connectivity, current schemas and indexes.
-
-Configure the trigger and permissions before using it:
-
-1. Enable `ReportBatchItemFailures` in `FunctionResponseTypes`. Without it, a normal return can acknowledge failed records and lose retries.
-2. Use batch size 1 and no batch window. Give the function a timeout well above the slowest task; the default Lambda timeout is insufficient.
-3. Set redrive `maxReceiveCount` above the module attempt limit; the reference uses `maxAttempts + 2`. Configure `deadLetterQueueUrl` so final failures have a retained copy.
-4. Follow the SQS/Lambda visibility-timeout requirements and size `coordination.gateTtlMs` for the backlog and visibility window. Set the worker operation timeout above long polling.
-5. Grant SQS receive/delete/change-visibility, send to the dead-letter queue, and the storage get/put/delete permissions the application uses. The managed SQS execution role does not supply all of these.
-6. Bound trigger `MaximumConcurrency`. Match Sharp's installed binary to the Lambda architecture, keep dependencies on disk and preserve the SVG child-process files; this integration is not a bundling recipe.
-
-The [push-delivery reference](https://github.com/adaptivestone/framework-module-resizer#push-delivery-preview) contains the exact settings, IAM gaps, timeout reserve, packaging notes and troubleshooting. Validate them on your AWS account before relying on this path.
+Use a polling worker for SQS. The experimental Lambda push entry was retired in 0.8. If you used it, stop producers, drain the old deliveries and switch to the polling worker before resuming. Configure the SQS queue and permissions for receive, delete, visibility changes and any dead-letter queue. Set `operationTimeoutMs` above the long-poll duration.
 
 ## More than one Resizer
 
@@ -442,7 +439,7 @@ export const listings = new FrameworkResizer({
 });
 ```
 
-Its `resizeListings.ts` file holds that Resizer's storage, media model, image settings and selected queue. The primary `resize.ts` alone defines process-wide `queues`, `coordination` and `worker`. Framework adapters share the configured task queue. With several backends, it may be a `RoutingTaskQueue`; use `carrierOf` rather than assuming `resizer.tasks instanceof MongoTaskQueue`.
+Its `resizeListings.ts` file holds that Resizer's storage, media model, image settings and selected queue. An explicit `FrameworkResizer({ config })` accepts the same per-Resizer settings and rejects `queues`, `worker` and `coordination`. Those sections are read from the primary `resize.ts` file even with explicit config. Framework adapters share the configured task queue. With several backends, it may be a `RoutingTaskQueue`; use `carrierOf` rather than assuming `resizer.tasks instanceof MongoTaskQueue`.
 
 Rows and invalidation generations are scoped by Resizer name and pipeline. Renaming a Resizer or pipeline creates a different scope; retire the old rows and files deliberately. Register every required adapter before a worker starts. A worker does not discover instances constructed later.
 
@@ -458,7 +455,7 @@ import {
   rasterToSharp,
   sharpToRaster,
   type VariantStep,
-} from '@adaptivestone/framework-module-resize';
+} from '@adaptivestone/framework-module-resize/pipeline.js';
 
 function watermark(logo: Buffer): VariantStep {
   return async (raster, { variant }) => {
@@ -481,7 +478,7 @@ Pipeline metadata contains a read-only media snapshot and source info. There is 
 
 `rasterToSharp` applies the operation timeout to the supplied raster's chain. Arbitrary host code or a separate Sharp operation is not bounded by that helper. Keep steps short and honor `meta.signal` where useful. A step gets its own output raster; avoid mutating metadata or saving the media document from it.
 
-Register observers through `hooks` at construction or `resizer.hook(name, fn)`. `onPreviewGenerated` and `onPreviewReplaced` receive a preview. `afterTaskComplete` receives a task. `onTaskFailed` and `onTaskDeadLettered` receive a task and an error. Observers have no empty context argument. Failures are isolated and logged; listeners are awaited, so slow listeners delay work. `onPreviewReplaced` reports replacement and cleanup scheduling, not immediate file removal. Do not delete the removed file there when the module owns cleanup.
+Register observers through `hooks` at construction or `resizer.hook(name, fn)`. Import `HookSignatures` and `HookTaps` from `…/pipeline.js` for typed handlers. `onPreviewGenerated` and `onPreviewReplaced` receive a preview. `afterTaskComplete` receives a task. `onTaskFailed` and `onTaskDeadLettered` receive a task and an error. Observers have no empty context argument. Failures are isolated and logged; listeners are awaited, so slow listeners delay work. `onPreviewReplaced` reports replacement and cleanup scheduling, not immediate file removal. Do not delete the removed file there when the module owns cleanup.
 
 ## Drivers {/* #drivers */}
 
@@ -489,7 +486,7 @@ The main entry imports no framework or Mongoose. Drivers can be structural objec
 
 | Contract / driver | Import |
 |---|---|
-| `ResizeStorage`, `MediaStore`, `LockStore`, `TaskQueue` | Main package entry |
+| `ResizeStorage`, `MediaStore`, `LockStore`, `TaskQueue` | `@adaptivestone/framework-module-resize/drivers.js` |
 | `LocalFsStorage` | `@adaptivestone/framework-module-resize/drivers/fs.js` |
 | `S3Storage` | `@adaptivestone/framework-module-resize/drivers/s3.js` |
 | `MongoMediaStore`, `MongoLockStore`, `MongoTaskQueue`, `MongoDatabase`, schema fragments | `@adaptivestone/framework-module-resize/drivers/mongo.js` |
@@ -499,11 +496,11 @@ S3 storage needs separate public-preview and private-original buckets. Use `publ
 
 A storage driver implements byte download, upload and synchronous `publicUrl`. It must keep JSON-compatible locators stable through persistence, enforce its locator scope and honor byte bounds when reading. Implement `delete` only when every upload gets a unique object address; deleting a missing object is success.
 
-Every `MediaStore` must implement `loadMedia`, atomic `commit` and atomic `invalidatePreviews`. There is no append/replace fallback. `commit` checks the source revision, scope generations and previously observed signature pairs in the same update that publishes rows and optional dimension backfill. It returns `committed`, `superseded` or `gone`. An empty invalidation must still increment its scope's generation, so a renderer started earlier cannot publish afterward.
+Every `MediaStore` must implement `loadMedia`, atomic `commit` and atomic `invalidatePreviews`. `loadMedia` must return the complete media record with a `previews` array, even when it is empty. A missing or null array is an incomplete projection. There is no append/replace fallback. `commit` checks the source revision, scope generations and previously observed signature pairs in the same update that publishes rows and optional dimension backfill. It returns `committed`, `superseded` or `gone`. An empty invalidation must still increment its scope's generation, so a renderer started earlier cannot publish afterward.
 
-Persist all identity and rendering stamps unchanged. Persistent cleanup uses `pendingCleanup` and `acknowledgeCleanup`; implement both for `drainCleanup` and `revoke`. Custom driver `verify` should fail early when these storage guarantees cannot be met. The [storage contract](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/0.6-storage.md) gives the exact atomic and retention requirements.
+Persist all identity and rendering stamps unchanged. Persistent cleanup uses `pendingCleanup` and `acknowledgeCleanup`; implement both for `drainCleanup` and `revoke`. Custom driver `verify` should fail early when these storage guarantees cannot be met. The [storage contract](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/storage.md) gives the exact atomic and retention requirements.
 
-Custom queues must preserve complete profile recipes, source revisions, generations and gate fencing through delivery. They must not silently truncate variants or treat a send timeout as proof of failure. The [queue contract](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/0.6-queue.md) describes demand merging, broker gates and cancellation. Driver overrides must forward every option to their superclass.
+Custom queues must preserve complete profile recipes, source revisions, generations and gate fencing through delivery. They must not silently truncate variants or treat a send timeout as proof of failure. The [queue contract](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/queue.md) describes demand merging, broker gates and cancellation. Driver overrides must forward every option to their superclass.
 
 Custom decoder classes extend `SourceDecoder`; custom engines implement `ImageEngine`. Pass them in code in every rendering process and at verification, rather than serializing them in config. The [driver reference](https://github.com/adaptivestone/framework-module-resizer#drivers) covers factory registration and all method signatures.
 
@@ -531,7 +528,9 @@ if (!hasOriginal(file)) {
   });
   await file.save();
 }
-const demand = await resizer.ensure(String(file._id), ['card'], { mode: 'queue' });
+// With a queue configured, inspect the report for any dispatch issues.
+const report = await resizer.ensure(String(file._id), 'card', { mode: 'queue' });
+if (!report.ok) console.warn(report.issues);
 ```
 
 Build the ref from your server's own records, never a client-provided locator. `adoptOriginal` downloads and measures without uploading, saving or enqueuing. Its `maxBytes` lowers the general `limits.sourceBytes` cap for this call; `upload.maxBytes` does not apply to adoption. Set a per-call cap when a user action can trigger a large download.
@@ -651,8 +650,8 @@ Every thrown module error extends `ResizeError` and has `code` and `retryable`. 
 import { ResizeError } from '@adaptivestone/framework-module-resize';
 
 try {
-  const results = await resizer.ensure(mediaId, ['card'], { mode: 'inline' });
-  // Inspect failed/superseded results here even when the promise fulfilled.
+  const report = await resizer.ensure(mediaId, ['card'], { mode: 'inline' });
+  if (!report.ok) console.warn(report.issues);
 } catch (error) {
   if (!ResizeError.isResizeError(error)) throw error;
   console.error(error.code, error.retryable);
@@ -666,7 +665,7 @@ try {
 | `RESIZE_CONFIG_MEDIA_MODEL_UNKNOWN` | Match `mediaModelName` to the registered framework model |
 | `RESIZE_MONGO_MEDIA_MODEL_OUTDATED` | Spread the current media schema, including revision and cleanup fields |
 | `RESIZE_MEDIA_REVISION_MISSING` | Backfill original revisions before requesting profiles |
-| `RESIZE_MONGO_MODEL_OUTDATED` | Refresh an ejected task model for current demand payloads |
+| `RESIZE_MONGO_MODEL_OUTDATED` | Extend the package task model and apply its index migration |
 | `RESIZE_MONGO_INDEX_MISSING` | Apply the index migration before producers and workers |
 | `RESIZE_SOURCE_DAMAGED` | Replace the input; a final refusal is not fixed by retries |
 | `RESIZE_SOURCE_DECODE_FAILED` | Inspect the cause; unclassified failures can be retryable |
@@ -694,7 +693,7 @@ Framework adapters register themselves; directly created instances must be passe
 
 ## Metrics {/* #metrics */}
 
-The default `LogMetrics` writes one activity summary per minute and task/variant outcome lines. A framework adapter uses the app logger. Disable metric output by passing `metrics: new NoopMetrics()` from the main entry at construction; task failure logs still remain.
+Import `LogMetrics`, `NoopMetrics` and `ResizeMetrics` from `…/drivers.js`. The default `LogMetrics` writes one activity summary per minute and task/variant outcome lines. A framework adapter uses the app logger. Disable metric output by passing `metrics: new NoopMetrics()` at construction; task failure logs still remain.
 
 A custom `ResizeMetrics` sink receives counters, timings, bounded labels and separate ID context. Group time series by labels, not per-media context. Worker stop flushes its open summary; standalone scripts can call `await images.metrics.flush?.()` before exiting. See [metric names and examples](https://github.com/adaptivestone/framework-module-resizer#metrics).
 
@@ -775,6 +774,21 @@ If the deletion happens in a transaction, wait for commit before deleting files.
 | URLs contain localhost | Set the public base URL in that environment |
 | `RESIZE_NO_RESIZER` at worker startup | Import the common construction site, or pass direct instances explicitly |
 
+### Migration from 0.7 {/* #migration-from-07 */}
+
+Version 0.8 changes profile declarations, reports and package entry points. Existing stored previews and queued recipes can be reused when names, geometry, formats, image settings and pipeline versions remain unchanged.
+
+1. Flatten each profile. For example, `{ geometry: { mode: 'cover', width: 160, height: 160 } }` becomes `{ mode: 'cover', width: 160, height: 160 }`. Omit `formats` for a single WebP output. Keep other format lists in their original order. Pipeline steps still receive `meta.variant.geometry`. Unknown profile keys now fail validation.
+2. Remove the import and spread of `defaultFrameworkResizeConfig`. Supply only the settings you override. Arrays and `encode.formats` replace their defaults as a whole. Pass custom driver registrations through the constructor’s `drivers` option. An explicit `FrameworkResizer({ config })` must omit the process-wide `queues`, `worker` and `coordination` sections. Keep those in the primary `src/config/resize.ts`.
+3. Update callers to use the report returned by `ensure` and `readAndQueue`. Use `report.issues` for failures and `report.ready` to check that all requested previews are stored. An accepted task makes `ok` true while previews can remain pending. The old `demand` field is now `results`.
+4. Move driver and worker contracts, storage reference types and metrics to `…/drivers.js`, raster helpers and hooks to `…/pipeline.js`, error subclasses to `…/errors.js` and test registry helpers to `…/testing.js`. `ResizeError` remains at the main entry.
+5. Replace a copied task model with a subclass of `…/framework/ResizeTaskModel.js`. Preserve any host-specific fields, `fileRef` and indexes. Keep the direct import for framework code generation. Apply required indexes in a migration before starting workers.
+6. If using the retired Lambda push entry, stop producers, drain old deliveries and move to a polling SQS worker before resuming. Database and SQS polling workers can retain the existing task and media schemas.
+
+Use `resizeMediaPaths` in fresh queries. Custom `MediaStore.loadMedia` must return a `previews` array, even when empty. When `readAndQueue` needs to dispatch missing work from a snapshot without generation counters, it reloads the source and checks the revision before dispatch. Run TypeScript checks and `await resizer.verify()` at boot, then test an inline preview, an accepted queue task and a fresh read after the worker finishes. The scaffold check covers files and references only.
+
+For the complete examples and rollout details, see the [0.8 upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md#from-070-to-080).
+
 ### Migration from 0.6 {/* #migration-from-06 */}
 
 Version 0.7 simplifies profile geometry, factory options and callback metadata. Plan the rollout in this order.
@@ -786,14 +800,14 @@ Version 0.7 simplifies profile geometry, factory options and callback metadata. 
 5. Remove `meta.ctx` from pipeline steps and the empty final `ctx` argument from observers. Step metadata includes `media`, `source` and `signal`, with `scale` for `beforeSteps` or `variant` for `steps`. `variant` exposes `profile`, `format` and `geometry`.
 6. Replace `--eager` with `--inline` in scaffold commands and CI checks. Deploy workers with the matching catalog and versions before restarting producers.
 
-The 0.6.1 release retries missing variants after a partial write conflict. A failed delivery that leaves new Mongo work pending emits `onTaskFailed`. Reserve `onTaskDeadLettered` for final failures. Keep API and worker versions aligned.
+Continue with the [0.7 migration steps](#migration-from-07) after reaching 0.7. The 0.6.1 release retries missing variants after a partial write conflict. A failed delivery that leaves new Mongo work pending emits `onTaskFailed`. Reserve `onTaskDeadLettered` for final failures. Keep API and worker versions aligned.
 
 ### Migration from 0.5 {/* #migration-from-05 */}
 
-0.6 removes the size/filter API and requires revision-fenced storage. Plan a coordinated deployment:
+0.6 removes the size/filter API and requires revision-fenced storage. The examples in this section use the 0.6 API. Continue through the [0.7](#migration-from-06) and [0.8](#migration-from-07) steps before deploying 0.8. Plan a coordinated deployment:
 
 1. Stop 0.5 workers and producers. Drain or discard old task payloads; do not run old workers against new profile tasks.
-2. Apply the current media fragment and task schema. Regenerate ejected task models and create required indexes through a migration. Normalize invalid preview arrays while preserving existing arrays.
+2. Apply the current media fragment and task schema. Update copied task models and create required indexes through a migration. Normalize invalid preview arrays while preserving existing arrays.
 3. Give each existing original a unique opaque persisted `sourceRevision` once. Keep its locator and dimensions. Every future replacement saves a fresh full upload/adoption result. Prefer a new storage key too.
 4. Implement atomic `commit` and `invalidatePreviews` in custom media stores, plus persistent cleanup methods where used. Remove append/replace overrides and immediate observer deletion. Schedule cleanup drains.
 5. Move the application allowlist into named profiles. Use `cover` for cards and `inside` for a whole-photo gallery. Decide output formats and enlargement policy explicitly. Rename `variantSteps` to `steps` and bump pipeline versions for pixel changes.
@@ -803,7 +817,7 @@ The 0.6.1 release retries missing variants after a partial write conflict. A fai
 | Old API | 0.6 replacement |
 |---|---|
 | `resolve` without enqueue | `read(file, names)` |
-| `resolve` with lazy generation | `await readAndQueue(file, names)`; use `view` and inspect `demand` |
+| `resolve` with lazy generation | `await readAndQueue(file, names)`; use `view` and inspect the report’s `results` in 0.8 |
 | `generate` | `await ensure(mediaId, names, { mode: 'inline' })` |
 | `prewarm` | `await ensure(mediaId, names, { mode: 'queue', queue })` |
 | `invalidate({ media, pipeline })` | `invalidate({ mediaId, pipeline })` |
@@ -814,4 +828,4 @@ The 0.6.1 release retries missing variants after a partial write conflict. A fai
 | Automatic registration of direct `new Resizer` | Opt into `register: true` for discovery; otherwise pass the instance explicitly |
 | `appendPreviews` / `replacePreviews` | Required revisioned store commands |
 
-There is no non-persisting rendering mode. Save the original before `ensure`, inspect individual results and reload after writes. If external DTO consumers expect old keys, translate profile names to those keys in your serializer. The [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and [storage migration details](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/0.6-storage.md) cover the full rollout contract.
+There is no non-persisting rendering mode. Save the original before `ensure`, inspect individual results and reload after writes. If external DTO consumers expect old keys, translate profile names to those keys in your serializer. The [upgrade guide](https://github.com/adaptivestone/framework-module-resizer/blob/main/UPGRADING.md) and [storage migration details](https://github.com/adaptivestone/framework-module-resizer/blob/main/docs/storage.md) cover the full rollout contract.
